@@ -470,8 +470,8 @@ impl Live2DHandle {
     ) -> Matrix44 {
         let aspect = (width as f32 / height.max(1) as f32).max(0.01);
         let view_fill = 1.92 * scale.clamp(0.4, 3.5);
-        let fit_x = view_fill / (self.bounds.width() * aspect);
-        let fit_y = view_fill / self.bounds.height();
+        let fit_x = (view_fill * aspect) / self.bounds.width().max(1e-4);
+        let fit_y = view_fill / self.bounds.height().max(1e-4);
         let scale_y = fit_x.min(fit_y);
         let scale_x = scale_y / aspect;
 
