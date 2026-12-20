@@ -393,8 +393,21 @@ public final class ModelStore: ObservableObject {
             }
         }
 
-        // 2. Fallback to repo archive ZIP (HEAD)
-        if let archiveURL = URL(string: "https://github.com/\(owner)/\(repo)/archive/refs/heads/main.zip") {
+        // 2. Fallback to repo archive ZIP using the repository's default_branch
+        var defaultBranch = "main"
+        if let repoAPI = URL(string: "https://api.github.com/repos/\(owner)/\(repo)") {
+            var req = URLRequest(url: repoAPI)
+            req.setValue("Live2DWatch/1.0", forHTTPHeaderField: "User-Agent")
+            req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+            if let (data, resp) = try? await URLSession.shared.data(for: req),
+               let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let branch = obj["default_branch"] as? String, !branch.isEmpty {
+                defaultBranch = branch
+            }
+        }
+        let encodedBranch = defaultBranch.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? defaultBranch
+        if let archiveURL = URL(string: "https://github.com/\(owner)/\(repo)/archive/refs/heads/\(encodedBranch).zip") {
             return archiveURL
         }
         throw ModelImportError.invalidURL
@@ -465,26 +478,35 @@ public final class ModelStore: ObservableObject {
         let modelDir = rootDirectory.appendingPathComponent(modelID, isDirectory: true)
         try fm.createDirectory(at: modelDir, withIntermediateDirectories: true)
 
-        let manifestFilename = url.lastPathComponent
+        let manifestFilename = url.lastPathComponent.isEmpty ? "model.model3.json" : url.lastPathComponent
         let manifestOut = modelDir.appendingPathComponent(manifestFilename)
-        try manifestData.write(to: manifestOut, options: .atomic)
+        do {
+            try manifestData.write(to: manifestOut, options: .atomic)
 
-        let baseURL = url.deletingLastPathComponent()
-        let fileList = Array(relativeFiles)
-        var completed = 0
+            let baseURL = url.deletingLastPathComponent()
+            let canonicalModelDirPath = modelDir.standardizedFileURL.path + "/"
+            let fileList = Array(relativeFiles)
+            var completed = 0
 
-        for rel in fileList {
-            completed += 1
-            importProgressText = "Downloading assets (\(completed)/\(fileList.count))..."
-            guard let assetURL = URL(string: rel.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? rel, relativeTo: baseURL) else {
-                continue
+            for rel in fileList {
+                completed += 1
+                importProgressText = "Downloading assets (\(completed)/\(fileList.count))..."
+                let candidateDest = modelDir.appendingPathComponent(rel).standardizedFileURL
+                guard candidateDest.path.hasPrefix(canonicalModelDirPath) else {
+                    continue
+                }
+                guard let assetURL = URL(string: rel.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? rel, relativeTo: baseURL) else {
+                    continue
+                }
+                if let (data, resp) = try? await URLSession.shared.data(from: assetURL),
+                   let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) {
+                    try fm.createDirectory(at: candidateDest.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try data.write(to: candidateDest, options: .atomic)
+                }
             }
-            if let (data, resp) = try? await URLSession.shared.data(from: assetURL),
-               let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) {
-                let dest = modelDir.appendingPathComponent(rel)
-                try fm.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try data.write(to: dest, options: .atomic)
-            }
+        } catch {
+            try? fm.removeItem(at: modelDir)
+            throw error
         }
 
         importProgressText = "Optimizing & validating model..."
