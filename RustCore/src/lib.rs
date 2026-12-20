@@ -453,6 +453,7 @@ impl Live2DHandle {
 
         // Apply stacked user-toggled expressions (outfits, accessories, faces from model's own .exp3.json files)
         let mut needs_mesh_update = false;
+        let mut needs_extra_physics = false;
         if !self.active_expressions.is_empty() {
             for (_, player) in &mut self.active_expressions {
                 player.tick(dt);
@@ -473,10 +474,13 @@ impl Live2DHandle {
             add_param(rt, "ParamBodyAngleX", add_body_x);
             add_param(rt, "ParamBodyAngleZ", add_body_z);
             needs_mesh_update = true;
+            needs_extra_physics = true;
         }
 
-        if needs_mesh_update {
+        if needs_extra_physics {
             rt.apply_physics(dt * 0.5);
+        }
+        if needs_mesh_update {
             let _ = rt.update_meshes();
         }
     }
