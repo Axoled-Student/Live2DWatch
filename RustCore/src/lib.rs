@@ -95,6 +95,7 @@ pub struct Live2DHandle {
     rasterizer: SoftwareRasterizer,
     bounds: ModelBounds,
     expressions: Vec<LoadedExpression>,
+    active_expressions: Vec<(usize, mocari::ExpressionPlayer)>,
     motion_groups: Vec<LoadedMotionGroup>,
     idle_group_idx: Option<usize>,
     auto_idle: bool,
@@ -205,13 +206,19 @@ impl Live2DHandle {
         let _ = animator.update(model.runtime_mut(), 0.016);
         let bounds = ModelBounds::from_meshes(model.runtime().meshes());
 
+        let mask_size = if max_texture_dim > 0 && max_texture_dim <= 512 {
+            128
+        } else {
+            256
+        };
         let mut handle = Self {
             model,
             textures,
             animator,
-            rasterizer: SoftwareRasterizer::new(256),
+            rasterizer: SoftwareRasterizer::new(mask_size),
             bounds,
             expressions,
+            active_expressions: Vec::new(),
             motion_groups,
             idle_group_idx,
             auto_idle: true,
@@ -444,6 +451,16 @@ impl Live2DHandle {
         // Apply additive head/body impulses cleanly via animator step + physics
         let _ = self.animator.update(rt, dt);
 
+        // Apply stacked user-toggled expressions (outfits, accessories, faces from model's own .exp3.json files)
+        let mut needs_mesh_update = false;
+        if !self.active_expressions.is_empty() {
+            for (_, player) in &mut self.active_expressions {
+                player.tick(dt);
+                player.apply(rt);
+            }
+            needs_mesh_update = true;
+        }
+
         if add_angle_x.abs() > 0.01
             || add_angle_y.abs() > 0.01
             || add_angle_z.abs() > 0.01
@@ -455,6 +472,10 @@ impl Live2DHandle {
             add_param(rt, "ParamAngleZ", add_angle_z);
             add_param(rt, "ParamBodyAngleX", add_body_x);
             add_param(rt, "ParamBodyAngleZ", add_body_z);
+            needs_mesh_update = true;
+        }
+
+        if needs_mesh_update {
             rt.apply_physics(dt * 0.5);
             let _ = rt.update_meshes();
         }
@@ -721,6 +742,7 @@ pub unsafe extern "C" fn live2d_set_expression(handle: *mut Live2DHandle, index:
     let Some(h) = (unsafe { handle.as_mut() }) else {
         return false;
     };
+    h.active_expressions.clear();
     if index < 0 {
         h.animator.expressions.stop_all();
         return true;
@@ -729,6 +751,29 @@ pub unsafe extern "C" fn live2d_set_expression(handle: *mut Live2DHandle, index:
         return false;
     };
     h.animator.expressions.play(exp.data.clone());
+    true
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn live2d_toggle_expression(handle: *mut Live2DHandle, index: i32) -> bool {
+    let Some(h) = (unsafe { handle.as_mut() }) else {
+        return false;
+    };
+    h.animator.expressions.stop_all();
+    if index < 0 {
+        h.active_expressions.clear();
+        return false;
+    }
+    let idx = index as usize;
+    if let Some(pos) = h.active_expressions.iter().position(|(i, _)| *i == idx) {
+        h.active_expressions.remove(pos);
+        return false;
+    }
+    let Some(exp) = h.expressions.get(idx) else {
+        return false;
+    };
+    h.active_expressions
+        .push((idx, mocari::ExpressionPlayer::new(exp.data.clone())));
     true
 }
 

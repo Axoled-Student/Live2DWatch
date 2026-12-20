@@ -26,7 +26,7 @@ public final class Live2DStageController: ObservableObject {
     @Published public private(set) var isLoading: Bool = false
 
     @Published public var selectedMood: Live2DMood = .neutral
-    @Published public var activeExpressionIndex: Int? = nil
+    @Published public var activeExpressionIndices: Set<Int> = []
     @Published public var theme: StageTheme = .midnightAura
     @Published public var wristTiltEnabled: Bool = true {
         didSet {
@@ -78,7 +78,7 @@ public final class Live2DStageController: ObservableObject {
                     self.session = loaded
                     self.loadedModelID = modelID
                     self.selectedMood = .neutral
-                    self.activeExpressionIndex = nil
+                    self.activeExpressionIndices = []
                     self.isLoading = false
                     loaded.setAutoIdle(self.autoIdleEnabled)
                 }
@@ -137,14 +137,43 @@ public final class Live2DStageController: ObservableObject {
         }
     }
 
-    public func selectExpression(_ index: Int?) {
-        activeExpressionIndex = index
-        if let index {
-            session?.setExpression(index: Int32(index))
+    public func toggleExpression(_ index: Int) {
+        guard let session else { return }
+        let isNowOn = session.toggleExpression(index: Int32(index))
+        if isNowOn {
+            activeExpressionIndices.insert(index)
         } else {
-            session?.setExpression(index: -1)
+            activeExpressionIndices.remove(index)
         }
         playHaptic(.click)
+    }
+
+    public func clearExpressions() {
+        activeExpressionIndices.removeAll()
+        session?.toggleExpression(index: -1)
+        playHaptic(.click)
+    }
+
+    public func randomizeLook() {
+        guard let session else { return }
+        let total = session.expressions.count
+        activeExpressionIndices.removeAll()
+        session.toggleExpression(index: -1)
+        if total > 0 {
+            let pickCount = min(total, Int.random(in: 1...min(3, total)))
+            let chosen = Array(0..<total).shuffled().prefix(pickCount)
+            for idx in chosen {
+                if session.toggleExpression(index: Int32(idx)) {
+                    activeExpressionIndices.insert(idx)
+                }
+            }
+        }
+        let funMoods: [Live2DMood] = [.happy, .blush, .wink, .owo, .neutral]
+        if let mood = funMoods.randomElement() {
+            setMood(mood)
+        }
+        showBadge("🎲")
+        playHaptic(.success)
     }
 
     public func playMotionGroup(_ index: Int) {
@@ -286,13 +315,62 @@ public final class Live2DStageController: ObservableObject {
     }
 }
 
+private final class Live2DRenderDriver: ObservableObject, @unchecked Sendable {
+    @Published var currentFrame: CGImage?
+    private let queue = DispatchQueue(label: "app.live2dwatch.render", qos: .userInteractive)
+    private let stateLock = NSLock()
+    private var isRendering = false
+    private var lastTick = Date()
+
+    func requestFrame(
+        session: Live2DModelSession,
+        width: Int,
+        height: Int,
+        scale: Float,
+        offsetY: Float,
+        fallbackDt: Float
+    ) {
+        stateLock.lock()
+        if isRendering {
+            stateLock.unlock()
+            return
+        }
+        isRendering = true
+        let now = Date()
+        let rawDt = Float(now.timeIntervalSince(lastTick))
+        lastTick = now
+        stateLock.unlock()
+
+        let dt = (rawDt > 0.001 && rawDt < 0.25) ? rawDt : fallbackDt
+        queue.async { [weak self] in
+            session.update(dt: dt)
+            let img = session.renderImage(
+                width: width,
+                height: height,
+                scale: scale,
+                offsetX: 0.0,
+                offsetY: offsetY
+            )
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if let img {
+                    self.currentFrame = img
+                }
+                self.stateLock.lock()
+                self.isRendering = false
+                self.stateLock.unlock()
+            }
+        }
+    }
+}
+
 public struct Live2DCanvasView: View {
     @ObservedObject public var controller: Live2DStageController
     public let renderWidth: Int
     public let renderHeight: Int
     public let frameInterval: TimeInterval
 
-    @State private var lastTick: Date = Date()
+    @StateObject private var driver = Live2DRenderDriver()
     @State private var dragStart: CGPoint?
 
     public init(
@@ -314,14 +392,12 @@ public struct Live2DCanvasView: View {
                     .ignoresSafeArea()
 
                 if let session = controller.session {
-                    TimelineView(.animation(minimumInterval: frameInterval)) { timeline in
+                    TimelineView(.periodic(from: .now, by: frameInterval)) { timeline in
                         let now = timeline.date
-                        let frameImage = renderFrame(session: session, now: now)
-
                         ZStack {
-                            if let frameImage {
+                            if let frameImage = driver.currentFrame {
                                 Image(decorative: frameImage, scale: 1.0, orientation: .up)
-                                    .interpolation(.high)
+                                    .interpolation(.medium)
                                     .resizable()
                                     .scaledToFit()
                                     .frame(width: geo.size.width, height: geo.size.height)
@@ -341,6 +417,27 @@ public struct Live2DCanvasView: View {
                                         y: p.y + p.vy * age
                                     )
                             }
+                        }
+                        .onChange(of: timeline.date) { _, tick in
+                            controller.pruneParticles(now: tick)
+                            driver.requestFrame(
+                                session: session,
+                                width: renderWidth,
+                                height: renderHeight,
+                                scale: Float(controller.zoomScale),
+                                offsetY: controller.offsetY,
+                                fallbackDt: Float(frameInterval)
+                            )
+                        }
+                        .onAppear {
+                            driver.requestFrame(
+                                session: session,
+                                width: renderWidth,
+                                height: renderHeight,
+                                scale: Float(controller.zoomScale),
+                                offsetY: controller.offsetY,
+                                fallbackDt: Float(frameInterval)
+                            )
                         }
                     }
                     .contentShape(Rectangle())
@@ -399,22 +496,5 @@ public struct Live2DCanvasView: View {
         .onDisappear {
             controller.stopMotionUpdates()
         }
-    }
-
-    private func renderFrame(session: Live2DModelSession, now: Date) -> CGImage? {
-        let rawDt = Float(now.timeIntervalSince(lastTick))
-        let dt = (rawDt > 0 && rawDt < 0.2) ? rawDt : Float(frameInterval)
-        DispatchQueue.main.async {
-            self.lastTick = now
-            self.controller.pruneParticles(now: now)
-        }
-        session.update(dt: dt)
-        return session.renderImage(
-            width: renderWidth,
-            height: renderHeight,
-            scale: Float(controller.zoomScale),
-            offsetX: 0.0,
-            offsetY: controller.offsetY
-        )
     }
 }

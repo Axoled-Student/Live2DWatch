@@ -109,6 +109,13 @@ struct OnlineSearchView: View {
                                 .lineLimit(2)
 
                             HStack {
+                                Text(repo.importKind)
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.green)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Color.green.opacity(0.16), in: Capsule())
+
                                 Text(repo.licenseName)
                                     .font(.caption2)
                                     .padding(.horizontal, 6)
@@ -120,7 +127,7 @@ struct OnlineSearchView: View {
                                 Button("Import") {
                                     Task {
                                         await store.importFromURLString(
-                                            repo.htmlURL,
+                                            repo.importURL,
                                             customName: repo.fullName.split(separator: "/").last.map(String.init),
                                             licenseNote: repo.licenseName
                                         )

@@ -42,17 +42,23 @@ struct WatchControlSheet: View {
                         }
                     }
 
-                    // Model Expressions (.exp3.json)
+                    // Model Outfits, Accessories & Expressions (.exp3.json — stackable!)
                     if let exps = controller.session?.expressions, !exps.isEmpty {
-                        Section("Expressions") {
+                        Section("Outfits & Expressions") {
                             Button {
-                                controller.selectExpression(nil)
-                                dismiss()
+                                controller.randomizeLook()
+                            } label: {
+                                Label("Random Mix", systemImage: "dice")
+                                    .foregroundStyle(.cyan)
+                            }
+
+                            Button {
+                                controller.clearExpressions()
                             } label: {
                                 HStack {
-                                    Text("Reset Expression")
+                                    Text("Reset All")
                                     Spacer()
-                                    if controller.activeExpressionIndex == nil {
+                                    if controller.activeExpressionIndices.isEmpty {
                                         Image(systemName: "checkmark").foregroundStyle(.cyan)
                                     }
                                 }
@@ -60,15 +66,14 @@ struct WatchControlSheet: View {
 
                             ForEach(Array(exps.enumerated()), id: \.offset) { idx, name in
                                 Button {
-                                    controller.selectExpression(idx)
-                                    dismiss()
+                                    controller.toggleExpression(idx)
                                 } label: {
                                     HStack {
                                         Text(name)
                                             .lineLimit(1)
                                         Spacer()
-                                        if controller.activeExpressionIndex == idx {
-                                            Image(systemName: "checkmark").foregroundStyle(.cyan)
+                                        if controller.activeExpressionIndices.contains(idx) {
+                                            Image(systemName: "checkmark").foregroundStyle(.pink)
                                         }
                                     }
                                 }
@@ -229,7 +234,7 @@ struct WatchControlSheet: View {
                             dismiss()
                             Task {
                                 await store.importFromURLString(
-                                    repo.htmlURL,
+                                    repo.importURL,
                                     customName: repo.fullName.split(separator: "/").last.map(String.init),
                                     licenseNote: repo.licenseName
                                 )
@@ -239,7 +244,7 @@ struct WatchControlSheet: View {
                                 Text(repo.fullName)
                                     .font(.caption.weight(.semibold))
                                     .lineLimit(1)
-                                Text("★ \(repo.stars) · \(repo.licenseName)")
+                                Text("✓ \(repo.importKind) · ★ \(repo.stars)")
                                     .font(.system(size: 10))
                                     .foregroundStyle(.secondary)
                             }

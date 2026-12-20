@@ -151,19 +151,19 @@ struct ContentView: View {
                                     .padding(.horizontal, 14)
                                 }
 
-                                // Model Expressions (.exp3.json)
+                                // Model Outfits, Accessories & Expressions (.exp3.json — stackable!)
                                 if let exps = controller.session?.expressions, !exps.isEmpty {
                                     ScrollView(.horizontal, showsIndicators: false) {
                                         HStack(spacing: 8) {
                                             Button {
-                                                controller.selectExpression(nil)
+                                                controller.clearExpressions()
                                             } label: {
-                                                Text("Reset Expr")
+                                                Text("Reset")
                                                     .font(.caption2.weight(.medium))
                                                     .padding(.horizontal, 10)
                                                     .padding(.vertical, 5)
                                                     .background(
-                                                        controller.activeExpressionIndex == nil
+                                                        controller.activeExpressionIndices.isEmpty
                                                             ? Color.white.opacity(0.25)
                                                             : Color.white.opacity(0.08),
                                                         in: Capsule()
@@ -171,20 +171,38 @@ struct ContentView: View {
                                             }
                                             .buttonStyle(.plain)
 
+                                            Button {
+                                                controller.randomizeLook()
+                                            } label: {
+                                                Label("Mix", systemImage: "dice")
+                                                    .font(.caption2.weight(.semibold))
+                                                    .padding(.horizontal, 10)
+                                                    .padding(.vertical, 5)
+                                                    .background(Color.cyan.opacity(0.24), in: Capsule())
+                                            }
+                                            .buttonStyle(.plain)
+
                                             ForEach(Array(exps.enumerated()), id: \.offset) { idx, name in
+                                                let active = controller.activeExpressionIndices.contains(idx)
                                                 Button {
-                                                    controller.selectExpression(idx)
+                                                    controller.toggleExpression(idx)
                                                 } label: {
-                                                    Text(name)
-                                                        .font(.caption2.weight(.medium))
-                                                        .padding(.horizontal, 10)
-                                                        .padding(.vertical, 5)
-                                                        .background(
-                                                            controller.activeExpressionIndex == idx
-                                                                ? Color.pink.opacity(0.4)
-                                                                : Color.white.opacity(0.08),
-                                                            in: Capsule()
-                                                        )
+                                                    HStack(spacing: 4) {
+                                                        if active {
+                                                            Image(systemName: "checkmark")
+                                                                .font(.system(size: 9, weight: .bold))
+                                                        }
+                                                        Text(name)
+                                                    }
+                                                    .font(.caption2.weight(.medium))
+                                                    .padding(.horizontal, 10)
+                                                    .padding(.vertical, 5)
+                                                    .background(
+                                                        active
+                                                            ? Color.pink.opacity(0.45)
+                                                            : Color.white.opacity(0.08),
+                                                        in: Capsule()
+                                                    )
                                                 }
                                                 .buttonStyle(.plain)
                                             }

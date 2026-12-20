@@ -15,9 +15,9 @@ struct WatchStageView: View {
                 if store.selectedModel != nil {
                     Live2DCanvasView(
                         controller: controller,
-                        renderWidth: 260,
-                        renderHeight: 318,
-                        frameInterval: 1.0 / 28.0
+                        renderWidth: 168,
+                        renderHeight: 204,
+                        frameInterval: 1.0 / 24.0
                     )
                     .focusable(true)
                     .focused($crownFocused)
