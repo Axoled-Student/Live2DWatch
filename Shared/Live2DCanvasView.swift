@@ -119,7 +119,12 @@ public final class Live2DStageController: ObservableObject {
     public func setMood(_ mood: Live2DMood) {
         selectedMood = mood
         session?.setMood(mood)
-        playHaptic(.click)
+        if mood == .owo {
+            showBadge("OwO")
+            playHaptic(.success)
+        } else {
+            playHaptic(.click)
+        }
     }
 
     public func selectExpression(_ index: Int?) {

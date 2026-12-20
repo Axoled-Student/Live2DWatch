@@ -401,6 +401,18 @@ impl Live2DHandle {
                     add_angle_y -= 10.0 * b;
                     add_angle_z += 12.0 * b;
                 }
+                6 => {
+                    // OwO (wide sparkling eyes, cute happy mouth, blush, bouncy tilt!)
+                    eye_l_open = Some(1.35);
+                    eye_r_open = Some(1.35);
+                    eye_smile = Some(0.55 * b);
+                    cheek = Some(b.max(cheek.unwrap_or(0.0)));
+                    mouth_form = Some(b);
+                    mouth_open = Some(0.52 * b);
+                    add_angle_z += (self.time * 4.5).sin() * 9.0 * b;
+                    add_angle_y += (self.time * 4.5).cos().abs() * 5.0 * b;
+                    add_body_z += (self.time * 4.5).sin() * 4.0 * b;
+                }
                 _ => {}
             }
         }

@@ -7,6 +7,10 @@ struct WatchControlSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var urlInput: String = ""
+    @State private var searchQuery: String = ""
+    @State private var searchResults: [GitHubRepoResult] = []
+    @State private var isSearching: Bool = false
+    @State private var searchError: String? = nil
 
     var body: some View {
         NavigationStack {
@@ -167,7 +171,7 @@ struct WatchControlSheet: View {
                     }
                 }
 
-                // Direct URL import on Watch
+                // Direct URL import on Watch (no phone needed)
                 Section("Import URL") {
                     TextField("ZIP or model3.json URL", text: $urlInput)
                         .textInputAutocapitalization(.never)
@@ -183,6 +187,64 @@ struct WatchControlSheet: View {
                         Label("Download & Import", systemImage: "arrow.down.circle.fill")
                     }
                     .disabled(urlInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+
+                // Standalone GitHub Search directly on Apple Watch
+                Section("Search GitHub Models") {
+                    TextField("e.g. live2d, deepseek", text: $searchQuery)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+
+                    Button {
+                        isSearching = true
+                        searchError = nil
+                        let q = searchQuery
+                        Task {
+                            do {
+                                let res = try await ModelStore.searchGitHubModels(query: q)
+                                await MainActor.run {
+                                    searchResults = Array(res.prefix(6))
+                                    isSearching = false
+                                }
+                            } catch {
+                                await MainActor.run {
+                                    searchError = error.localizedDescription
+                                    isSearching = false
+                                }
+                            }
+                        }
+                    } label: {
+                        Label(isSearching ? "Searching..." : "Search", systemImage: "magnifyingglass")
+                    }
+                    .disabled(isSearching)
+
+                    if let searchError {
+                        Text(searchError)
+                            .font(.caption2)
+                            .foregroundStyle(.orange)
+                    }
+
+                    ForEach(searchResults) { repo in
+                        Button {
+                            dismiss()
+                            Task {
+                                await store.importFromURLString(
+                                    repo.htmlURL,
+                                    customName: repo.fullName.split(separator: "/").last.map(String.init),
+                                    licenseNote: repo.licenseName
+                                )
+                            }
+                        } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(repo.fullName)
+                                    .font(.caption.weight(.semibold))
+                                    .lineLimit(1)
+                                Text("★ \(repo.stars) · \(repo.licenseName)")
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
                 }
             }
             .navigationTitle("Live2D")

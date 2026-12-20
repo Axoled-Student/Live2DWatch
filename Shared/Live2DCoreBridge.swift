@@ -9,6 +9,7 @@ public enum Live2DMood: UInt32, CaseIterable, Identifiable, Codable, Sendable {
     case surprised = 3
     case wink = 4
     case sleepy = 5
+    case owo = 6
 
     public var id: UInt32 { rawValue }
 
@@ -20,6 +21,7 @@ public enum Live2DMood: UInt32, CaseIterable, Identifiable, Codable, Sendable {
         case .surprised: return "Surprised"
         case .wink: return "Wink"
         case .sleepy: return "Sleepy"
+        case .owo: return "OwO"
         }
     }
 
@@ -31,6 +33,7 @@ public enum Live2DMood: UInt32, CaseIterable, Identifiable, Codable, Sendable {
         case .surprised: return "exclamationmark.circle.fill"
         case .wink: return "eye.trianglebadge.exclamationmark"
         case .sleepy: return "moon.zzz.fill"
+        case .owo: return "star.circle.fill"
         }
     }
 }

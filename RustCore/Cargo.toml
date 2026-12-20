@@ -8,7 +8,7 @@ name = "live2d_core"
 crate-type = ["staticlib", "rlib"]
 
 [dependencies]
-mocari = "0.4.3"
+mocari = { path = "vendor/mocari" }
 
 [dev-dependencies]
 image = { version = "0.25", default-features = false, features = ["png"] }
