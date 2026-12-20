@@ -221,6 +221,14 @@ public final class Live2DModelSession: @unchecked Sendable {
     }
 
     @discardableResult
+    public func toggleExpression(index: Int32) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let handle else { return false }
+        return live2d_toggle_expression(handle, index)
+    }
+
+    @discardableResult
     public func playMotionGroup(index: UInt32) -> Bool {
         lock.lock()
         defer { lock.unlock() }

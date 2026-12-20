@@ -76,6 +76,22 @@ impl Texture2D {
     }
 
     #[inline(always)]
+    fn sample_nearest(&self, u: f32, v: f32) -> [f32; 4] {
+        let w = self.width as i32;
+        let h = self.height as i32;
+        let x = (u.clamp(0.0, 1.0) * (w - 1) as f32 + 0.5) as i32;
+        let y = (v.clamp(0.0, 1.0) * (h - 1) as f32 + 0.5) as i32;
+        let idx = (y.clamp(0, h - 1) as usize * self.width as usize + x.clamp(0, w - 1) as usize) * 4;
+        const INV255: f32 = 1.0 / 255.0;
+        [
+            self.rgba[idx] as f32 * INV255,
+            self.rgba[idx + 1] as f32 * INV255,
+            self.rgba[idx + 2] as f32 * INV255,
+            self.rgba[idx + 3] as f32 * INV255,
+        ]
+    }
+
+    #[inline(always)]
     fn sample_bilinear(&self, u: f32, v: f32) -> [f32; 4] {
         let w = self.width as i32;
         let h = self.height as i32;
@@ -585,7 +601,11 @@ fn rasterize_triangle(
                 let u = b0 * v0.u + b1 * v1.u + b2 * v2.u;
                 let v = b0 * v0.v + b1 * v1.v + b2 * v2.v;
 
-                let sample = tex.sample_bilinear(u, v);
+                let sample = if width <= 220 {
+                    tex.sample_nearest(u, v)
+                } else {
+                    tex.sample_bilinear(u, v)
+                };
                 let mut alpha = sample[3] * opacity;
                 if alpha > 0.002 {
                     let mut mask_val = 1.0f32;

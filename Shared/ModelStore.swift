@@ -91,6 +91,8 @@ public struct GitHubRepoResult: Identifiable, Sendable {
     public let licenseName: String
     public let htmlURL: String
     public let defaultBranch: String
+    public let importURL: String
+    public let importKind: String
 }
 
 public enum ModelImportError: LocalizedError {
@@ -295,52 +297,204 @@ public final class ModelStore: ObservableObject {
         }.value
     }
 
-    // MARK: - Online GitHub Search
+    // MARK: - Online GitHub Search (Verified Importable Live2D Models Only)
 
-    public static func searchGitHubModels(query: String) async throws -> [GitHubRepoResult] {
-        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let fullQuery = q.isEmpty ? "live2d model3 moc3" : "\(q) live2d"
-        guard let encoded = fullQuery.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
-              let url = URL(string: "https://api.github.com/search/repositories?q=\(encoded)&sort=stars&per_page=15")
+    private struct GitHubRepoItem: Decodable, Sendable {
+        struct License: Decodable, Sendable { let spdx_id: String?; let name: String? }
+        let id: Int
+        let full_name: String
+        let description: String?
+        let stargazers_count: Int
+        let license: License?
+        let html_url: String
+        let default_branch: String
+    }
+
+    private static func fetchGitHubSearchItems(query: String, perPage: Int) async -> [GitHubRepoItem] {
+        guard let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+              let url = URL(string: "https://api.github.com/search/repositories?q=\(encoded)&sort=stars&per_page=\(perPage)")
+        else {
+            return []
+        }
+        var req = URLRequest(url: url)
+        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        req.setValue("Live2DWatch/1.0", forHTTPHeaderField: "User-Agent")
+        req.timeoutInterval = 12
+
+        guard let (data, response) = try? await URLSession.shared.data(for: req),
+              let http = response as? HTTPURLResponse, http.statusCode == 200
         else {
             return []
         }
 
-        var req = URLRequest(url: url)
-        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        req.setValue("Live2DWatch/1.0", forHTTPHeaderField: "User-Agent")
-        req.timeoutInterval = 15
+        struct SearchResp: Decodable { let items: [GitHubRepoItem] }
+        return (try? JSONDecoder().decode(SearchResp.self, from: data).items) ?? []
+    }
 
-        let (data, response) = try await URLSession.shared.data(for: req)
-        if let http = response as? HTTPURLResponse, http.statusCode != 200 {
-            throw ModelImportError.downloadFailed("GitHub search HTTP \(http.statusCode)")
+    private static func probeReleaseZipViaWeb(fullName: String) async -> String? {
+        guard let latestURL = URL(string: "https://github.com/\(fullName)/releases/latest") else {
+            return nil
+        }
+        var req = URLRequest(url: latestURL)
+        req.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+        req.timeoutInterval = 8
+
+        guard let (_, resp) = try? await URLSession.shared.data(for: req),
+              let finalURL = resp.url?.absoluteString,
+              let range = finalURL.range(of: "/releases/tag/")
+        else {
+            return nil
         }
 
-        struct SearchResp: Decodable {
-            struct Item: Decodable {
-                struct License: Decodable { let spdx_id: String?; let name: String? }
-                let id: Int
-                let full_name: String
-                let description: String?
-                let stargazers_count: Int
-                let license: License?
-                let html_url: String
-                let default_branch: String
+        let tag = String(finalURL[range.upperBound...])
+        guard !tag.isEmpty,
+              let assetsURL = URL(string: "https://github.com/\(fullName)/releases/expanded_assets/\(tag)")
+        else {
+            return nil
+        }
+
+        var assetsReq = URLRequest(url: assetsURL)
+        assetsReq.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+        assetsReq.timeoutInterval = 8
+
+        guard let (htmlData, assetsResp) = try? await URLSession.shared.data(for: assetsReq),
+              let http = assetsResp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+              let html = String(data: htmlData, encoding: .utf8)
+        else {
+            return nil
+        }
+
+        let desktopBinaryKeywords = [
+            "macos", "darwin", "osx", "win32", "win64", "windows", "linux",
+            "desktop", "setup", "installer", "toolkit", "x86_64", "amd64", "arm64", ".exe", ".dmg"
+        ]
+        guard let regex = try? NSRegularExpression(pattern: #"href="(/[^"]+/releases/download/[^"]+\.zip)""#) else {
+            return nil
+        }
+        let nsHTML = html as NSString
+        let matches = regex.matches(in: html, range: NSRange(location: 0, length: nsHTML.length))
+        for m in matches where m.numberOfRanges >= 2 {
+            let path = nsHTML.substring(with: m.range(at: 1))
+            let lower = path.lowercased()
+            if !desktopBinaryKeywords.contains(where: { lower.contains($0) }) {
+                return "https://github.com\(path)"
             }
-            let items: [Item]
+        }
+        return nil
+    }
+
+    private static func probeImportableRepo(_ item: GitHubRepoItem) async -> GitHubRepoResult? {
+        let branch = item.default_branch.isEmpty ? "main" : item.default_branch
+        let encodedBranch = branch.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? branch
+        let repoNameLower = item.full_name.lowercased()
+        let descLower = (item.description ?? "").lowercased()
+
+        // 1. Check GitHub web releases first (ZERO GitHub API rate-limit usage!)
+        let looksLikeLive2DRepo = repoNameLower.contains("live2d")
+            || descLower.contains("model3")
+            || descLower.contains("moc3")
+            || descLower.contains("皮套")
+        if looksLikeLive2DRepo, let releaseZipURL = await probeReleaseZipViaWeb(fullName: item.full_name) {
+            return GitHubRepoResult(
+                id: item.id,
+                fullName: item.full_name,
+                description: item.description ?? "Verified Live2D Release ZIP",
+                stars: item.stargazers_count,
+                licenseName: item.license?.spdx_id ?? item.license?.name ?? "Check repo license",
+                htmlURL: item.html_url,
+                defaultBranch: branch,
+                importURL: releaseZipURL,
+                importKind: "Verified ZIP"
+            )
         }
 
-        let decoded = try JSONDecoder().decode(SearchResp.self, from: data)
-        return decoded.items.map {
-            GitHubRepoResult(
-                id: $0.id,
-                fullName: $0.full_name,
-                description: $0.description ?? "No description",
-                stars: $0.stargazers_count,
-                licenseName: $0.license?.spdx_id ?? $0.license?.name ?? "Check repo license",
-                htmlURL: $0.html_url,
-                defaultBranch: $0.default_branch
-            )
+        // 2. Otherwise inspect repo git tree for a .model3.json + real binary .moc3 (> 1 KB, not a Git LFS pointer)
+        if let treeURL = URL(string: "https://api.github.com/repos/\(item.full_name)/git/trees/\(encodedBranch)?recursive=1") {
+            var req = URLRequest(url: treeURL)
+            req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+            req.setValue("Live2DWatch/1.0", forHTTPHeaderField: "User-Agent")
+            req.timeoutInterval = 8
+
+            struct TreeResp: Decodable {
+                struct Node: Decodable { let path: String; let size: Int? }
+                let tree: [Node]?
+            }
+
+            if let (data, resp) = try? await URLSession.shared.data(for: req),
+               let http = resp as? HTTPURLResponse, http.statusCode == 200,
+               let decoded = try? JSONDecoder().decode(TreeResp.self, from: data),
+               let nodes = decoded.tree {
+                var model3Paths: [String] = []
+                var validMocDirs = Set<String>()
+                for node in nodes {
+                    let lower = node.path.lowercased()
+                    if lower.hasSuffix(".model3.json") {
+                        model3Paths.append(node.path)
+                    } else if lower.hasSuffix(".moc3"), (node.size ?? 0) > 1024 {
+                        let dir = (node.path as NSString).deletingLastPathComponent
+                        validMocDirs.insert(dir)
+                    }
+                }
+                if let matchedModel3 = model3Paths.first(where: { validMocDirs.contains(($0 as NSString).deletingLastPathComponent) }) {
+                    let encodedPath = matchedModel3.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? matchedModel3
+                    let rawURL = "https://raw.githubusercontent.com/\(item.full_name)/\(encodedBranch)/\(encodedPath)"
+                    return GitHubRepoResult(
+                        id: item.id,
+                        fullName: item.full_name,
+                        description: item.description ?? "Verified Live2D Cubism model",
+                        stars: item.stargazers_count,
+                        licenseName: item.license?.spdx_id ?? item.license?.name ?? "Check repo license",
+                        htmlURL: item.html_url,
+                        defaultBranch: branch,
+                        importURL: rawURL,
+                        importKind: "Verified Model3"
+                    )
+                }
+            }
+        }
+
+        return nil
+    }
+
+    public static func searchGitHubModels(query: String) async throws -> [GitHubRepoResult] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // Run targeted name search + broad Live2D search in parallel so real model repos
+        // like jingshendegege/deepseek-niang-live2d surface ahead of generic AI/MCP apps.
+        async let nameMatches: [GitHubRepoItem] = q.isEmpty
+            ? []
+            : fetchGitHubSearchItems(query: "\(q) live2d in:name", perPage: 8)
+        async let broadMatches: [GitHubRepoItem] = fetchGitHubSearchItems(
+            query: q.isEmpty ? "live2d model3" : "\(q) live2d",
+            perPage: 10
+        )
+
+        let combinedRaw = await nameMatches + broadMatches
+        var seen = Set<Int>()
+        var uniqueCandidates: [GitHubRepoItem] = []
+        for item in combinedRaw {
+            if seen.insert(item.id).inserted {
+                uniqueCandidates.append(item)
+            }
+            if uniqueCandidates.count >= 14 { break }
+        }
+
+        // Verify each candidate in parallel so ONLY actually importable Live2D models are returned.
+        return await withTaskGroup(of: (Int, GitHubRepoResult?).self) { group in
+            for (idx, item) in uniqueCandidates.enumerated() {
+                group.addTask {
+                    let verified = await probeImportableRepo(item)
+                    return (idx, verified)
+                }
+            }
+            var ordered: [(Int, GitHubRepoResult)] = []
+            for await (idx, result) in group {
+                if let result {
+                    ordered.append((idx, result))
+                }
+            }
+            ordered.sort { $0.0 < $1.0 }
+            return ordered.map(\.1)
         }
     }
 

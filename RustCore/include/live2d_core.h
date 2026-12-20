@@ -49,6 +49,7 @@ size_t live2d_expression_name(
     size_t buf_len
 );
 bool live2d_set_expression(Live2DHandle* handle, int32_t index);
+bool live2d_toggle_expression(Live2DHandle* handle, int32_t index);
 
 uint32_t live2d_motion_group_count(const Live2DHandle* handle);
 size_t live2d_motion_group_name(
