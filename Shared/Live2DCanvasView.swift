@@ -28,8 +28,18 @@ public final class Live2DStageController: ObservableObject {
     @Published public var selectedMood: Live2DMood = .neutral
     @Published public var activeExpressionIndex: Int? = nil
     @Published public var theme: StageTheme = .midnightAura
-    @Published public var wristTiltEnabled: Bool = true
-    @Published public var autoIdleEnabled: Bool = true
+    @Published public var wristTiltEnabled: Bool = true {
+        didSet {
+            if !wristTiltEnabled {
+                session?.setTilt(roll: 0, pitch: 0)
+            }
+        }
+    }
+    @Published public var autoIdleEnabled: Bool = true {
+        didSet {
+            session?.setAutoIdle(autoIdleEnabled)
+        }
+    }
     @Published public var zoomScale: Double = 1.05
     @Published public var offsetY: Float = 0.0
     @Published public var particles: [StageParticle] = []

@@ -6,7 +6,7 @@ struct ContentView: View {
     @StateObject private var controller = Live2DStageController()
 
     @State private var selectedTab: Int = 0
-    @State private var pinchBaseZoom: Double = 1.05
+    @State private var pinchStartZoom: Double? = nil
 
     var body: some View {
         TabView(selection: $selectedTab) {
@@ -55,10 +55,14 @@ struct ContentView: View {
                         .simultaneousGesture(
                             MagnificationGesture()
                                 .onChanged { val in
-                                    controller.zoomScale = max(0.65, min(2.6, pinchBaseZoom * val))
+                                    let base = pinchStartZoom ?? controller.zoomScale
+                                    if pinchStartZoom == nil {
+                                        pinchStartZoom = base
+                                    }
+                                    controller.zoomScale = max(0.65, min(2.6, base * val))
                                 }
                                 .onEnded { _ in
-                                    pinchBaseZoom = controller.zoomScale
+                                    pinchStartZoom = nil
                                 }
                         )
 
@@ -238,7 +242,7 @@ struct ContentView: View {
                         Toggle("Auto Idle", isOn: $controller.autoIdleEnabled)
                         Button("Reset Zoom") {
                             controller.handleDoubleTap()
-                            pinchBaseZoom = 1.05
+                            pinchStartZoom = nil
                         }
                     } label: {
                         Image(systemName: "paintpalette")
