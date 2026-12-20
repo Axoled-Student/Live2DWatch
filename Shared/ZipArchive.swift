@@ -45,6 +45,9 @@ public enum ZipArchive {
         try fm.createDirectory(at: destination, withIntermediateDirectories: true)
 
         var cursor = cdOffset
+        var totalExtractedBytes: Int = 0
+        let maxSingleEntryBytes = 256 * 1024 * 1024
+        let maxTotalExtractedBytes = 512 * 1024 * 1024
         for _ in 0..<totalEntries {
             guard cursor + 46 <= bytes.count,
                   bytes[cursor] == 0x50, bytes[cursor + 1] == 0x4B,
@@ -95,6 +98,14 @@ public enum ZipArchive {
 
             let outURL = destination.appendingPathComponent(components.joined(separator: "/"))
             try fm.createDirectory(at: outURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+
+            guard uncompressedSize >= 0,
+                  uncompressedSize <= maxSingleEntryBytes,
+                  totalExtractedBytes <= maxTotalExtractedBytes - uncompressedSize
+            else {
+                throw ZipArchiveError.invalidArchive
+            }
+            totalExtractedBytes += uncompressedSize
 
             switch compressionMethod {
             case 0: // Stored
