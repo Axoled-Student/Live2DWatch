@@ -331,17 +331,89 @@ public final class ModelStore: ObservableObject {
         return (try? JSONDecoder().decode(SearchResp.self, from: data).items) ?? []
     }
 
+    private static func probeReleaseZipViaWeb(fullName: String) async -> String? {
+        guard let latestURL = URL(string: "https://github.com/\(fullName)/releases/latest") else {
+            return nil
+        }
+        var req = URLRequest(url: latestURL)
+        req.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+        req.timeoutInterval = 8
+
+        guard let (_, resp) = try? await URLSession.shared.data(for: req),
+              let finalURL = resp.url?.absoluteString,
+              let range = finalURL.range(of: "/releases/tag/")
+        else {
+            return nil
+        }
+
+        let tag = String(finalURL[range.upperBound...])
+        guard !tag.isEmpty,
+              let assetsURL = URL(string: "https://github.com/\(fullName)/releases/expanded_assets/\(tag)")
+        else {
+            return nil
+        }
+
+        var assetsReq = URLRequest(url: assetsURL)
+        assetsReq.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+        assetsReq.timeoutInterval = 8
+
+        guard let (htmlData, assetsResp) = try? await URLSession.shared.data(for: assetsReq),
+              let http = assetsResp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+              let html = String(data: htmlData, encoding: .utf8)
+        else {
+            return nil
+        }
+
+        let desktopBinaryKeywords = [
+            "macos", "darwin", "osx", "win32", "win64", "windows", "linux",
+            "desktop", "setup", "installer", "toolkit", "x86_64", "amd64", "arm64", ".exe", ".dmg"
+        ]
+        guard let regex = try? NSRegularExpression(pattern: #"href="(/[^"]+/releases/download/[^"]+\.zip)""#) else {
+            return nil
+        }
+        let nsHTML = html as NSString
+        let matches = regex.matches(in: html, range: NSRange(location: 0, length: nsHTML.length))
+        for m in matches where m.numberOfRanges >= 2 {
+            let path = nsHTML.substring(with: m.range(at: 1))
+            let lower = path.lowercased()
+            if !desktopBinaryKeywords.contains(where: { lower.contains($0) }) {
+                return "https://github.com\(path)"
+            }
+        }
+        return nil
+    }
+
     private static func probeImportableRepo(_ item: GitHubRepoItem) async -> GitHubRepoResult? {
         let branch = item.default_branch.isEmpty ? "main" : item.default_branch
         let encodedBranch = branch.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? branch
+        let repoNameLower = item.full_name.lowercased()
+        let descLower = (item.description ?? "").lowercased()
 
-        // 1. Inspect repo git tree for a .model3.json + real binary .moc3 (> 1 KB, not a Git LFS pointer)
-        var treeHasModel3 = false
+        // 1. Check GitHub web releases first (ZERO GitHub API rate-limit usage!)
+        let looksLikeLive2DRepo = repoNameLower.contains("live2d")
+            || descLower.contains("model3")
+            || descLower.contains("moc3")
+            || descLower.contains("皮套")
+        if looksLikeLive2DRepo, let releaseZipURL = await probeReleaseZipViaWeb(fullName: item.full_name) {
+            return GitHubRepoResult(
+                id: item.id,
+                fullName: item.full_name,
+                description: item.description ?? "Verified Live2D Release ZIP",
+                stars: item.stargazers_count,
+                licenseName: item.license?.spdx_id ?? item.license?.name ?? "Check repo license",
+                htmlURL: item.html_url,
+                defaultBranch: branch,
+                importURL: releaseZipURL,
+                importKind: "Verified ZIP"
+            )
+        }
+
+        // 2. Otherwise inspect repo git tree for a .model3.json + real binary .moc3 (> 1 KB, not a Git LFS pointer)
         if let treeURL = URL(string: "https://api.github.com/repos/\(item.full_name)/git/trees/\(encodedBranch)?recursive=1") {
             var req = URLRequest(url: treeURL)
             req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
             req.setValue("Live2DWatch/1.0", forHTTPHeaderField: "User-Agent")
-            req.timeoutInterval = 10
+            req.timeoutInterval = 8
 
             struct TreeResp: Decodable {
                 struct Node: Decodable { let path: String; let size: Int? }
@@ -358,7 +430,6 @@ public final class ModelStore: ObservableObject {
                     let lower = node.path.lowercased()
                     if lower.hasSuffix(".model3.json") {
                         model3Paths.append(node.path)
-                        treeHasModel3 = true
                     } else if lower.hasSuffix(".moc3"), (node.size ?? 0) > 1024 {
                         let dir = (node.path as NSString).deletingLastPathComponent
                         validMocDirs.insert(dir)
@@ -379,60 +450,6 @@ public final class ModelStore: ObservableObject {
                         importKind: "Verified Model3"
                     )
                 }
-            }
-        }
-
-        // 2. Otherwise check latest release for a non-binary Live2D model .zip asset (e.g. DeepSeekNiang-v4z7.zip)
-        let repoNameLower = item.full_name.lowercased()
-        let descLower = (item.description ?? "").lowercased()
-        let looksLikeLive2DModelRepo = treeHasModel3
-            || repoNameLower.contains("live2d")
-            || descLower.contains("model3")
-            || descLower.contains("moc3")
-            || descLower.contains("皮套")
-            || descLower.contains("live2d")
-
-        guard looksLikeLive2DModelRepo,
-              let relURL = URL(string: "https://api.github.com/repos/\(item.full_name)/releases/latest")
-        else {
-            return nil
-        }
-
-        var relReq = URLRequest(url: relURL)
-        relReq.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        relReq.setValue("Live2DWatch/1.0", forHTTPHeaderField: "User-Agent")
-        relReq.timeoutInterval = 10
-
-        struct ReleaseResp: Decodable {
-            struct Asset: Decodable { let name: String; let browser_download_url: String }
-            let assets: [Asset]?
-        }
-
-        let desktopBinaryKeywords = [
-            "macos", "darwin", "osx", "win32", "win64", "windows", "linux",
-            "desktop", "setup", "installer", "toolkit", "x86_64", "amd64", "arm64", ".exe", ".dmg"
-        ]
-
-        if let (data, resp) = try? await URLSession.shared.data(for: relReq),
-           let http = resp as? HTTPURLResponse, http.statusCode == 200,
-           let decoded = try? JSONDecoder().decode(ReleaseResp.self, from: data),
-           let assets = decoded.assets {
-            if let modelZip = assets.first(where: { asset in
-                let lower = asset.name.lowercased()
-                guard lower.hasSuffix(".zip") else { return false }
-                return !desktopBinaryKeywords.contains(where: { lower.contains($0) })
-            }) {
-                return GitHubRepoResult(
-                    id: item.id,
-                    fullName: item.full_name,
-                    description: item.description ?? "Verified Live2D Release ZIP",
-                    stars: item.stargazers_count,
-                    licenseName: item.license?.spdx_id ?? item.license?.name ?? "Check repo license",
-                    htmlURL: item.html_url,
-                    defaultBranch: branch,
-                    importURL: modelZip.browser_download_url,
-                    importKind: "Verified ZIP"
-                )
             }
         }
 
