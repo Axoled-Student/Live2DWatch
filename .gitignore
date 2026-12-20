@@ -1,0 +1,10 @@
+.DS_Store
+build/
+DerivedData/
+*.xcodeproj/xcuserdata/
+*.xcworkspace/xcuserdata/
+RustCore/target/
+*.ipa
+*.xcarchive
+*.p12
+*.mobileprovision

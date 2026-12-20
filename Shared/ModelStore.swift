@@ -1,0 +1,658 @@
+import Foundation
+import ImageIO
+import UniformTypeIdentifiers
+
+public struct ImportedLive2DModel: Identifiable, Codable, Equatable, Sendable {
+    public let id: String
+    public var name: String
+    public var relativeModel3Path: String
+    public var sourceURL: String?
+    public var licenseNote: String?
+    public var importedAt: Date
+    public var sizeBytes: Int64
+
+    public init(
+        id: String,
+        name: String,
+        relativeModel3Path: String,
+        sourceURL: String? = nil,
+        licenseNote: String? = nil,
+        importedAt: Date = Date(),
+        sizeBytes: Int64 = 0
+    ) {
+        self.id = id
+        self.name = name
+        self.relativeModel3Path = relativeModel3Path
+        self.sourceURL = sourceURL
+        self.licenseNote = licenseNote
+        self.importedAt = importedAt
+        self.sizeBytes = sizeBytes
+    }
+}
+
+public struct OnlineSampleModel: Identifiable, Sendable {
+    public let id: String
+    public let name: String
+    public let subtitle: String
+    public let license: String
+    public let model3URL: String
+
+    public static let officialSamples: [OnlineSampleModel] = [
+        OnlineSampleModel(
+            id: "hiyori",
+            name: "Hiyori",
+            subtitle: "Live2D Cubism Sample · Schoolgirl",
+            license: "Live2D Free Material License",
+            model3URL: "https://raw.githubusercontent.com/Live2D/CubismWebSamples/develop/Samples/Resources/Hiyori/Hiyori.model3.json"
+        ),
+        OnlineSampleModel(
+            id: "mao",
+            name: "Mao",
+            subtitle: "Live2D Cubism Sample · Mage · 8 Expressions",
+            license: "Live2D Free Material License",
+            model3URL: "https://raw.githubusercontent.com/Live2D/CubismWebSamples/develop/Samples/Resources/Mao/Mao.model3.json"
+        ),
+        OnlineSampleModel(
+            id: "wanko",
+            name: "Wanko",
+            subtitle: "Live2D Cubism Sample · Puppy in Bowl",
+            license: "Live2D Free Material License",
+            model3URL: "https://raw.githubusercontent.com/Live2D/CubismWebSamples/develop/Samples/Resources/Wanko/Wanko.model3.json"
+        ),
+        OnlineSampleModel(
+            id: "haru",
+            name: "Haru",
+            subtitle: "Live2D Cubism Sample · Classic",
+            license: "Live2D Free Material License",
+            model3URL: "https://raw.githubusercontent.com/Live2D/CubismWebSamples/develop/Samples/Resources/Haru/Haru.model3.json"
+        ),
+        OnlineSampleModel(
+            id: "natori",
+            name: "Natori",
+            subtitle: "Live2D Cubism Sample · Butler",
+            license: "Live2D Free Material License",
+            model3URL: "https://raw.githubusercontent.com/Live2D/CubismWebSamples/develop/Samples/Resources/Natori/Natori.model3.json"
+        ),
+        OnlineSampleModel(
+            id: "rice",
+            name: "Rice",
+            subtitle: "Live2D Cubism Sample · Alchemist",
+            license: "Live2D Free Material License",
+            model3URL: "https://raw.githubusercontent.com/Live2D/CubismWebSamples/develop/Samples/Resources/Rice/Rice.model3.json"
+        )
+    ]
+}
+
+public struct GitHubRepoResult: Identifiable, Sendable {
+    public let id: Int
+    public let fullName: String
+    public let description: String
+    public let stars: Int
+    public let licenseName: String
+    public let htmlURL: String
+    public let defaultBranch: String
+}
+
+public enum ModelImportError: LocalizedError {
+    case invalidURL
+    case downloadFailed(String)
+    case noModel3Found
+    case validationFailed(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .invalidURL: return "Please enter a valid URL."
+        case .downloadFailed(let msg): return "Download failed: \(msg)"
+        case .noModel3Found: return "No .model3.json file was found in this package."
+        case .validationFailed(let msg): return "Model could not be loaded: \(msg)"
+        }
+    }
+}
+
+@MainActor
+public final class ModelStore: ObservableObject {
+    public static let shared = ModelStore()
+
+    @Published public private(set) var models: [ImportedLive2DModel] = []
+    @Published public var selectedModelID: String? {
+        didSet {
+            UserDefaults.standard.set(selectedModelID, forKey: "Live2DWatch.selectedModelID")
+        }
+    }
+    @Published public var isImporting: Bool = false
+    @Published public var importProgressText: String = ""
+    @Published public var lastError: String?
+
+    private let fm = FileManager.default
+    private let rootDirectory: URL
+    private let indexURL: URL
+
+    public var selectedModel: ImportedLive2DModel? {
+        if let id = selectedModelID, let found = models.first(where: { $0.id == id }) {
+            return found
+        }
+        return models.first
+    }
+
+    public init() {
+        let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first!
+        self.rootDirectory = docs.appendingPathComponent("Live2DModels", isDirectory: true)
+        self.indexURL = rootDirectory.appendingPathComponent("index.json")
+        try? fm.createDirectory(at: rootDirectory, withIntermediateDirectories: true)
+        self.selectedModelID = UserDefaults.standard.string(forKey: "Live2DWatch.selectedModelID")
+        reloadIndex()
+    }
+
+    public func modelDirectory(for model: ImportedLive2DModel) -> URL {
+        rootDirectory.appendingPathComponent(model.id, isDirectory: true)
+    }
+
+    public func model3URL(for model: ImportedLive2DModel) -> URL {
+        modelDirectory(for: model).appendingPathComponent(model.relativeModel3Path)
+    }
+
+    public func reloadIndex() {
+        guard let data = try? Data(contentsOf: indexURL),
+              let decoded = try? JSONDecoder().decode([ImportedLive2DModel].self, from: data)
+        else {
+            models = []
+            return
+        }
+        models = decoded.filter { fm.fileExists(atPath: model3URL(for: $0).path) }
+        if selectedModelID == nil || !models.contains(where: { $0.id == selectedModelID }) {
+            selectedModelID = models.first?.id
+        }
+    }
+
+    private func saveIndex() {
+        if let data = try? JSONEncoder().encode(models) {
+            try? data.write(to: indexURL, options: .atomic)
+        }
+    }
+
+    public func delete(_ model: ImportedLive2DModel) {
+        try? fm.removeItem(at: modelDirectory(for: model))
+        models.removeAll { $0.id == model.id }
+        if selectedModelID == model.id {
+            selectedModelID = models.first?.id
+        }
+        saveIndex()
+    }
+
+    public func importSample(_ sample: OnlineSampleModel) async {
+        await importFromURLString(sample.model3URL, customName: sample.name, licenseNote: sample.license)
+    }
+
+    public func importFromURLString(
+        _ rawInput: String,
+        customName: String? = nil,
+        licenseNote: String? = nil
+    ) async {
+        let trimmed = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let initialURL = URL(string: trimmed) else {
+            lastError = ModelImportError.invalidURL.localizedDescription
+            return
+        }
+
+        isImporting = true
+        lastError = nil
+        importProgressText = "Preparing download..."
+        defer {
+            isImporting = false
+            importProgressText = ""
+        }
+
+        do {
+            let normalized = normalizeURL(initialURL)
+            let imported: ImportedLive2DModel
+
+            if normalized.path.lowercased().hasSuffix(".model3.json") {
+                imported = try await importModel3JSON(
+                    url: normalized,
+                    customName: customName,
+                    licenseNote: licenseNote
+                )
+            } else if isGitHubRepoRoot(normalized) {
+                let zipURL = try await resolveGitHubRepoDownloadURL(repoURL: normalized)
+                imported = try await importRemoteZip(
+                    url: zipURL,
+                    sourceURL: normalized.absoluteString,
+                    customName: customName,
+                    licenseNote: licenseNote
+                )
+            } else {
+                imported = try await importRemoteZip(
+                    url: normalized,
+                    sourceURL: normalized.absoluteString,
+                    customName: customName,
+                    licenseNote: licenseNote
+                )
+            }
+
+            models.insert(imported, at: 0)
+            selectedModelID = imported.id
+            saveIndex()
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    public func importLocalZip(
+        url: URL,
+        customName: String? = nil,
+        sourceURL: String? = nil,
+        licenseNote: String? = nil
+    ) async {
+        isImporting = true
+        lastError = nil
+        importProgressText = "Extracting archive..."
+        defer {
+            isImporting = false
+            importProgressText = ""
+        }
+
+        let accessing = url.startAccessingSecurityScopedResource()
+        defer {
+            if accessing { url.stopAccessingSecurityScopedResource() }
+        }
+
+        do {
+            let imported = try await Task.detached(priority: .userInitiated) { [rootDirectory] in
+                try Self.extractOptimizeAndValidateZip(
+                    zipURL: url,
+                    rootDirectory: rootDirectory,
+                    customName: customName,
+                    sourceURL: sourceURL,
+                    licenseNote: licenseNote
+                )
+            }.value
+
+            models.removeAll { $0.id == imported.id }
+            models.insert(imported, at: 0)
+            selectedModelID = imported.id
+            saveIndex()
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    /// Creates a watch-optimized ZIP package (textures <= 512px) for WatchConnectivity transfer.
+    public func prepareWatchPackage(for model: ImportedLive2DModel) async throws -> URL {
+        let srcDir = modelDirectory(for: model)
+        return try await Task.detached(priority: .userInitiated) {
+            let fm = FileManager.default
+            let tmpRoot = fm.temporaryDirectory.appendingPathComponent("watch-pkg-\(UUID().uuidString)", isDirectory: true)
+            let staging = tmpRoot.appendingPathComponent("model", isDirectory: true)
+            try fm.createDirectory(at: staging, withIntermediateDirectories: true)
+            defer { try? fm.removeItem(at: staging) }
+
+            try Self.copyDirectoryContents(from: srcDir, to: staging)
+            Self.downscalePNGs(in: staging, maxDim: 512)
+
+            let zipOut = tmpRoot.appendingPathComponent("\(model.id).zip")
+            try ZipArchive.create(from: staging, to: zipOut)
+            return zipOut
+        }.value
+    }
+
+    // MARK: - Online GitHub Search
+
+    public static func searchGitHubModels(query: String) async throws -> [GitHubRepoResult] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fullQuery = q.isEmpty ? "live2d model3 moc3" : "\(q) live2d"
+        guard let encoded = fullQuery.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+              let url = URL(string: "https://api.github.com/search/repositories?q=\(encoded)&sort=stars&per_page=15")
+        else {
+            return []
+        }
+
+        var req = URLRequest(url: url)
+        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        req.setValue("Live2DWatch/1.0", forHTTPHeaderField: "User-Agent")
+        req.timeoutInterval = 15
+
+        let (data, response) = try await URLSession.shared.data(for: req)
+        if let http = response as? HTTPURLResponse, http.statusCode != 200 {
+            throw ModelImportError.downloadFailed("GitHub search HTTP \(http.statusCode)")
+        }
+
+        struct SearchResp: Decodable {
+            struct Item: Decodable {
+                struct License: Decodable { let spdx_id: String?; let name: String? }
+                let id: Int
+                let full_name: String
+                let description: String?
+                let stargazers_count: Int
+                let license: License?
+                let html_url: String
+                let default_branch: String
+            }
+            let items: [Item]
+        }
+
+        let decoded = try JSONDecoder().decode(SearchResp.self, from: data)
+        return decoded.items.map {
+            GitHubRepoResult(
+                id: $0.id,
+                fullName: $0.full_name,
+                description: $0.description ?? "No description",
+                stars: $0.stargazers_count,
+                licenseName: $0.license?.spdx_id ?? $0.license?.name ?? "Check repo license",
+                htmlURL: $0.html_url,
+                defaultBranch: $0.default_branch
+            )
+        }
+    }
+
+    // MARK: - Private Download Helpers
+
+    private func normalizeURL(_ url: URL) -> URL {
+        // Convert github.com/owner/repo/blob/branch/path -> raw.githubusercontent.com/owner/repo/branch/path
+        if url.host?.lowercased() == "github.com" {
+            let comps = url.pathComponents
+            if comps.count >= 6 && comps[3] == "blob" {
+                let owner = comps[1]
+                let repo = comps[2]
+                let rest = comps[4...].joined(separator: "/")
+                if let raw = URL(string: "https://raw.githubusercontent.com/\(owner)/\(repo)/\(rest)") {
+                    return raw
+                }
+            }
+        }
+        return url
+    }
+
+    private func isGitHubRepoRoot(_ url: URL) -> Bool {
+        guard url.host?.lowercased() == "github.com" else { return false }
+        let comps = url.pathComponents.filter { $0 != "/" }
+        return comps.count == 2
+    }
+
+    private func resolveGitHubRepoDownloadURL(repoURL: URL) async throws -> URL {
+        let comps = repoURL.pathComponents.filter { $0 != "/" }
+        let owner = comps[0]
+        let repo = comps[1]
+
+        // 1. Check latest release assets for a .zip
+        if let relAPI = URL(string: "https://api.github.com/repos/\(owner)/\(repo)/releases/latest") {
+            var req = URLRequest(url: relAPI)
+            req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+            req.setValue("Live2DWatch/1.0", forHTTPHeaderField: "User-Agent")
+            if let (data, resp) = try? await URLSession.shared.data(for: req),
+               let http = resp as? HTTPURLResponse, http.statusCode == 200,
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let assets = json["assets"] as? [[String: Any]] {
+                for asset in assets {
+                    if let name = asset["name"] as? String,
+                       name.lowercased().hasSuffix(".zip"),
+                       let dl = asset["browser_download_url"] as? String,
+                       let dlURL = URL(string: dl) {
+                        return dlURL
+                    }
+                }
+            }
+        }
+
+        // 2. Fallback to repo archive ZIP (HEAD)
+        if let archiveURL = URL(string: "https://github.com/\(owner)/\(repo)/archive/refs/heads/main.zip") {
+            return archiveURL
+        }
+        throw ModelImportError.invalidURL
+    }
+
+    private func importRemoteZip(
+        url: URL,
+        sourceURL: String,
+        customName: String?,
+        licenseNote: String?
+    ) async throws -> ImportedLive2DModel {
+        importProgressText = "Downloading ZIP..."
+        let (tempURL, response) = try await URLSession.shared.download(from: url)
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            throw ModelImportError.downloadFailed("HTTP \(http.statusCode)")
+        }
+
+        importProgressText = "Extracting & optimizing textures..."
+        return try await Task.detached(priority: .userInitiated) { [rootDirectory] in
+            try Self.extractOptimizeAndValidateZip(
+                zipURL: tempURL,
+                rootDirectory: rootDirectory,
+                customName: customName,
+                sourceURL: sourceURL,
+                licenseNote: licenseNote
+            )
+        }.value
+    }
+
+    private func importModel3JSON(
+        url: URL,
+        customName: String?,
+        licenseNote: String?
+    ) async throws -> ImportedLive2DModel {
+        importProgressText = "Fetching model manifest..."
+        let (manifestData, response) = try await URLSession.shared.data(from: url)
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            throw ModelImportError.downloadFailed("HTTP \(http.statusCode)")
+        }
+
+        guard let json = try JSONSerialization.jsonObject(with: manifestData) as? [String: Any],
+              let fileRefs = json["FileReferences"] as? [String: Any]
+        else {
+            throw ModelImportError.noModel3Found
+        }
+
+        // Collect all relative files referenced by .model3.json
+        var relativeFiles = Set<String>()
+        if let moc = fileRefs["Moc"] as? String { relativeFiles.insert(moc) }
+        if let textures = fileRefs["Textures"] as? [String] { textures.forEach { relativeFiles.insert($0) } }
+        if let physics = fileRefs["Physics"] as? String { relativeFiles.insert(physics) }
+        if let pose = fileRefs["Pose"] as? String { relativeFiles.insert(pose) }
+        if let expressions = fileRefs["Expressions"] as? [[String: Any]] {
+            for exp in expressions {
+                if let f = exp["File"] as? String { relativeFiles.insert(f) }
+            }
+        }
+        if let motions = fileRefs["Motions"] as? [String: [[String: Any]]] {
+            for (_, list) in motions {
+                for item in list {
+                    if let f = item["File"] as? String { relativeFiles.insert(f) }
+                }
+            }
+        }
+
+        let modelID = UUID().uuidString
+        let modelDir = rootDirectory.appendingPathComponent(modelID, isDirectory: true)
+        try fm.createDirectory(at: modelDir, withIntermediateDirectories: true)
+
+        let manifestFilename = url.lastPathComponent
+        let manifestOut = modelDir.appendingPathComponent(manifestFilename)
+        try manifestData.write(to: manifestOut, options: .atomic)
+
+        let baseURL = url.deletingLastPathComponent()
+        let fileList = Array(relativeFiles)
+        var completed = 0
+
+        for rel in fileList {
+            completed += 1
+            importProgressText = "Downloading assets (\(completed)/\(fileList.count))..."
+            guard let assetURL = URL(string: rel.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? rel, relativeTo: baseURL) else {
+                continue
+            }
+            if let (data, resp) = try? await URLSession.shared.data(from: assetURL),
+               let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) {
+                let dest = modelDir.appendingPathComponent(rel)
+                try fm.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try data.write(to: dest, options: .atomic)
+            }
+        }
+
+        importProgressText = "Optimizing & validating model..."
+        let maxTex: Int = {
+            #if os(watchOS)
+            return 512
+            #else
+            return 1024
+            #endif
+        }()
+
+        return try await Task.detached(priority: .userInitiated) {
+            Self.downscalePNGs(in: modelDir, maxDim: maxTex)
+            do {
+                _ = try Live2DModelSession(model3URL: manifestOut, maxTextureDim: UInt32(maxTex))
+            } catch {
+                try? FileManager.default.removeItem(at: modelDir)
+                throw ModelImportError.validationFailed(error.localizedDescription)
+            }
+            let inferredName = customName
+                ?? manifestFilename
+                    .replacingOccurrences(of: ".model3.json", with: "", options: .caseInsensitive)
+            let size = Self.directorySize(at: modelDir)
+            return ImportedLive2DModel(
+                id: modelID,
+                name: inferredName,
+                relativeModel3Path: manifestFilename,
+                sourceURL: url.absoluteString,
+                licenseNote: licenseNote,
+                importedAt: Date(),
+                sizeBytes: size
+            )
+        }.value
+    }
+
+    private nonisolated static func extractOptimizeAndValidateZip(
+        zipURL: URL,
+        rootDirectory: URL,
+        customName: String?,
+        sourceURL: String?,
+        licenseNote: String?
+    ) throws -> ImportedLive2DModel {
+        let fm = FileManager.default
+        let modelID = UUID().uuidString
+        let destDir = rootDirectory.appendingPathComponent(modelID, isDirectory: true)
+        try fm.createDirectory(at: destDir, withIntermediateDirectories: true)
+
+        do {
+            try ZipArchive.extract(zipURL: zipURL, to: destDir)
+            guard let model3FullURL = findFirstModel3JSON(in: destDir) else {
+                throw ModelImportError.noModel3Found
+            }
+
+            let maxTex: Int = {
+                #if os(watchOS)
+                return 512
+                #else
+                return 1024
+                #endif
+            }()
+            downscalePNGs(in: destDir, maxDim: maxTex)
+
+            // Validate by loading once via Live2DCore
+            _ = try Live2DModelSession(model3URL: model3FullURL, maxTextureDim: UInt32(maxTex))
+
+            let basePath = destDir.standardizedFileURL.path
+            let fullPath = model3FullURL.standardizedFileURL.path
+            var rel = fullPath.hasPrefix(basePath) ? String(fullPath.dropFirst(basePath.count)) : model3FullURL.lastPathComponent
+            if rel.hasPrefix("/") { rel.removeFirst() }
+
+            let fallbackName = model3FullURL.lastPathComponent
+                .replacingOccurrences(of: ".model3.json", with: "", options: .caseInsensitive)
+            let size = directorySize(at: destDir)
+
+            return ImportedLive2DModel(
+                id: modelID,
+                name: customName?.isEmpty == false ? customName! : fallbackName,
+                relativeModel3Path: rel,
+                sourceURL: sourceURL,
+                licenseNote: licenseNote,
+                importedAt: Date(),
+                sizeBytes: size
+            )
+        } catch {
+            try? fm.removeItem(at: destDir)
+            throw error
+        }
+    }
+
+    private nonisolated static func findFirstModel3JSON(in directory: URL) -> URL? {
+        let fm = FileManager.default
+        guard let enumerator = fm.enumerator(
+            at: directory,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else { return nil }
+
+        for case let url as URL in enumerator {
+            if url.lastPathComponent.lowercased().hasSuffix(".model3.json") {
+                return url
+            }
+        }
+        return nil
+    }
+
+    private nonisolated static func downscalePNGs(in directory: URL, maxDim: Int) {
+        let fm = FileManager.default
+        guard let enumerator = fm.enumerator(
+            at: directory,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else { return }
+
+        var pngs: [URL] = []
+        for case let url as URL in enumerator {
+            if url.pathExtension.lowercased() == "png" {
+                pngs.append(url)
+            }
+        }
+
+        // If a model has many textures, cap a bit tighter to preserve watchOS RAM
+        let effectiveMax = pngs.count > 6 ? min(maxDim, 512) : maxDim
+
+        for url in pngs {
+            guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+                  let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
+                  let w = props[kCGImagePropertyPixelWidth] as? Int,
+                  let h = props[kCGImagePropertyPixelHeight] as? Int,
+                  max(w, h) > effectiveMax
+            else { continue }
+
+            let opts: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceThumbnailMaxPixelSize: effectiveMax,
+                kCGImageSourceCreateThumbnailWithTransform: true
+            ]
+            guard let thumb = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary),
+                  let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil)
+            else { continue }
+
+            CGImageDestinationAddImage(dest, thumb, nil)
+            CGImageDestinationFinalize(dest)
+        }
+    }
+
+    private nonisolated static func copyDirectoryContents(from src: URL, to dst: URL) throws {
+        let fm = FileManager.default
+        let items = try fm.contentsOfDirectory(at: src, includingPropertiesForKeys: nil)
+        for item in items {
+            let target = dst.appendingPathComponent(item.lastPathComponent)
+            try fm.copyItem(at: item, to: target)
+        }
+    }
+
+    private nonisolated static func directorySize(at url: URL) -> Int64 {
+        let fm = FileManager.default
+        guard let enumerator = fm.enumerator(
+            at: url,
+            includingPropertiesForKeys: [.fileSizeKey],
+            options: [.skipsHiddenFiles]
+        ) else { return 0 }
+
+        var total: Int64 = 0
+        for case let fileURL as URL in enumerator {
+            if let size = (try? fileURL.resourceValues(forKeys: [.fileSizeKey]))?.fileSize {
+                total += Int64(size)
+            }
+        }
+        return total
+    }
+}

@@ -1,0 +1,20 @@
+[package]
+name = "live2d_core"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "live2d_core"
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+mocari = "0.4.3"
+
+[dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"

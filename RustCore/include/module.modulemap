@@ -1,0 +1,4 @@
+module Live2DCore {
+    header "live2d_core.h"
+    export *
+}
